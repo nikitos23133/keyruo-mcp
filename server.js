@@ -1,71 +1,46 @@
-
 import express from "express";
-import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 
 const app = express();
+
 app.use(express.json({ limit: "1mb" }));
 
 const PORT = process.env.PORT || 3000;
+
 const API_KEY = process.env.KEYRUO_API_KEY;
+
 const BASE_URL = (
   process.env.KEYRUO_BASE_URL || "https://api.keyruo.com/v1"
 ).replace(/\/+$/, "");
-const MCP_TOKEN = process.env.MCP_ACCESS_TOKEN;
 
-console.log("Environment check:", {
-  KEYRUO_API_KEY: Boolean(API_KEY),
-  MCP_ACCESS_TOKEN: Boolean(MCP_TOKEN)
-});
-
-if (!API_KEY || !MCP_TOKEN) {
-  console.error("Missing required environment variables");
+if (!API_KEY) {
+  console.error("Missing KEYRUO_API_KEY");
   process.exit(1);
 }
 
-function safeEqual(a, b) {
-  const first = Buffer.from(a);
-  const second = Buffer.from(b);
-
-  return first.length === second.length &&
-    timingSafeEqual(first, second);
-}
-
-function authenticate(req, res, next) {
-  const authorization = req.headers.authorization || "";
-  const token = authorization.startsWith("Bearer ")
-    ? authorization.slice(7)
-    : "";
-
-  if (!token || !safeEqual(token, MCP_TOKEN)) {
-    return res.status(401).json({
-      error: "Unauthorized"
-    });
-  }
-
-  next();
-}
+console.log("KEY RUO API key configured:", Boolean(API_KEY));
 
 async function keyruoRequest(path, options = {}) {
   const response = await fetch(`${BASE_URL}${path}`, {
     ...options,
     headers: {
-      "Authorization": `Bearer ${API_KEY}`,
+      Authorization: `Bearer ${API_KEY}`,
       "Content-Type": "application/json",
       ...options.headers
     },
     signal: AbortSignal.timeout(60000)
   });
 
-  const text = await response.text();
+  const responseText = await response.text();
 
   let data;
+
   try {
-    data = JSON.parse(text);
+    data = JSON.parse(responseText);
   } catch {
-    data = { message: text.slice(0, 2000) };
+    data = { message: responseText.slice(0, 2000) };
   }
 
   if (!response.ok) {
@@ -77,6 +52,16 @@ async function keyruoRequest(path, options = {}) {
   return data;
 }
 
+// Проверка работоспособности сервера
+app.get("/", (req, res) => {
+  res.json({
+    service: "KEY RUO MCP",
+    status: "running",
+    endpoint: "/mcp"
+  });
+});
+
+// Проверка состояния
 app.get("/health", (req, res) => {
   res.json({
     status: "ok",
@@ -84,18 +69,14 @@ app.get("/health", (req, res) => {
   });
 });
 
-app.all("/mcp", authenticate, async (req, res) => {
-  if (req.method !== "POST") {
-    return res.status(405).json({
-      error: "Method not allowed"
-    });
-  }
-
+// MCP endpoint
+app.all("/mcp", async (req, res) => {
   const server = new McpServer({
     name: "keyruo-mcp",
     version: "1.0.0"
   });
 
+  // Получение списка моделей
   server.tool(
     "list_models",
     "Получить список доступных моделей KEY RUO",
@@ -105,32 +86,35 @@ app.all("/mcp", authenticate, async (req, res) => {
         const result = await keyruoRequest("/models");
 
         return {
-          content: [{
-            type: "text",
-            text: JSON.stringify(result, null, 2)
-          }]
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2)
+            }
+          ]
         };
       } catch (error) {
         return {
           isError: true,
-          content: [{
-            type: "text",
-            text: error.message
-          }]
+          content: [
+            {
+              type: "text",
+              text: error.message
+            }
+          ]
         };
       }
     }
   );
 
+  // Отправка сообщения модели
   server.tool(
     "chat_completion",
     "Отправить сообщение выбранной модели KEY RUO",
     {
       model: z.string().min(1).describe("Название модели"),
-      message: z.string().min(1).max(30000)
-        .describe("Текст сообщения"),
-      system: z.string().max(10000).optional()
-        .describe("Системная инструкция")
+      message: z.string().min(1).max(30000).describe("Текст сообщения"),
+      system: z.string().max(10000).optional().describe("Системная инструкция")
     },
     async ({ model, message, system }) => {
       try {
@@ -148,30 +132,31 @@ app.all("/mcp", authenticate, async (req, res) => {
           content: message
         });
 
-        const result = await keyruoRequest(
-          "/chat/completions",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              model,
-              messages
-            })
-          }
-        );
+        const result = await keyruoRequest("/chat/completions", {
+          method: "POST",
+          body: JSON.stringify({
+            model,
+            messages
+          })
+        });
 
         return {
-          content: [{
-            type: "text",
-            text: JSON.stringify(result, null, 2)
-          }]
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2)
+            }
+          ]
         };
       } catch (error) {
         return {
           isError: true,
-          content: [{
-            type: "text",
-            text: error.message
-          }]
+          content: [
+            {
+              type: "text",
+              text: error.message
+            }
+          ]
         };
       }
     }
@@ -198,6 +183,7 @@ app.all("/mcp", authenticate, async (req, res) => {
   }
 });
 
+// Запуск сервера
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`KEY RUO MCP server listening on port ${PORT}`);
 });
