@@ -7,7 +7,7 @@ MCP integration for KEY RUO API.
 
 - List available AI models.
 - Send messages to selected models.
-- OpenAI-compatible Chat Completions API.
+- OpenAI-compatible Responses API.
 - Protected MCP endpoint.
 
 ## Environment variables

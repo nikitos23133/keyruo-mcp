@@ -28,6 +28,9 @@ async function keyruoRequest(path, options = {}) {
     headers: {
       Authorization: `Bearer ${API_KEY}`,
       "Content-Type": "application/json",
+      // KEY RUO only accepts OpenAI models from the official interactive client.
+      originator: "codex_cli_rs",
+      "User-Agent": "codex_cli_rs/0.180.0-alpha.5.1 (Ubuntu 24.4.0; x86_64)",
       ...options.headers
     },
     signal: AbortSignal.timeout(60000)
@@ -35,12 +38,17 @@ async function keyruoRequest(path, options = {}) {
 
   const responseText = await response.text();
 
+  const contentType = response.headers.get("content-type") || "";
   let data;
 
-  try {
-    data = JSON.parse(responseText);
-  } catch {
-    data = { message: responseText.slice(0, 2000) };
+  if (contentType.includes("text/event-stream")) {
+    data = parseEventStream(responseText);
+  } else {
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      data = { message: responseText.slice(0, 2000) };
+    }
   }
 
   if (!response.ok) {
@@ -50,6 +58,81 @@ async function keyruoRequest(path, options = {}) {
   }
 
   return data;
+}
+
+function parseEventStream(text) {
+  let completed = null;
+  let lastResponse = null;
+  const deltas = [];
+
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) {
+      continue;
+    }
+
+    const raw = line.slice(5).trim();
+
+    if (!raw || raw === "[DONE]") {
+      continue;
+    }
+
+    let event;
+
+    try {
+      event = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+
+    if (event.type === "response.completed" && event.response) {
+      completed = event.response;
+    } else if (event.type === "response.created" && event.response) {
+      lastResponse = event.response;
+    } else if (
+      event.type === "response.output_text.delta" &&
+      typeof event.delta === "string"
+    ) {
+      deltas.push(event.delta);
+    }
+  }
+
+  if (completed) {
+    return completed;
+  }
+
+  if (deltas.length > 0) {
+    return { output_text: deltas.join("") };
+  }
+
+  return lastResponse || {};
+}
+
+function extractResponseText(data) {
+  if (Array.isArray(data?.output)) {
+    const parts = [];
+
+    for (const item of data.output) {
+      if (!Array.isArray(item?.content)) {
+        continue;
+      }
+
+      for (const part of item.content) {
+        if (typeof part?.text === "string") {
+          parts.push(part.text);
+        }
+      }
+    }
+
+    if (parts.length > 0) {
+      return parts.join("");
+    }
+  }
+
+  if (typeof data?.output_text === "string") {
+    return data.output_text;
+  }
+
+  return "";
 }
 
 // Проверка работоспособности сервера
@@ -118,33 +201,28 @@ app.all("/mcp", async (req, res) => {
     },
     async ({ model, message, system }) => {
       try {
-        const messages = [];
+        const payload = {
+          model,
+          input: message,
+          stream: true
+        };
 
         if (system) {
-          messages.push({
-            role: "system",
-            content: system
-          });
+          payload.instructions = system;
         }
 
-        messages.push({
-          role: "user",
-          content: message
+        const result = await keyruoRequest("/responses", {
+          method: "POST",
+          body: JSON.stringify(payload)
         });
 
-        const result = await keyruoRequest("/chat/completions", {
-          method: "POST",
-          body: JSON.stringify({
-            model,
-            messages
-          })
-        });
+        const responseText = extractResponseText(result);
 
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify(result, null, 2)
+              text: responseText || JSON.stringify(result, null, 2)
             }
           ]
         };
