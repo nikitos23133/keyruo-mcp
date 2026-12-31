@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import express from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -10,6 +11,7 @@ app.use(express.json({ limit: "1mb" }));
 const PORT = process.env.PORT || 3000;
 
 const API_KEY = process.env.KEYRUO_API_KEY;
+const MCP_ACCESS_TOKEN = process.env.MCP_ACCESS_TOKEN;
 
 const BASE_URL = (
   process.env.KEYRUO_BASE_URL || "https://api.keyruo.com/v1"
@@ -17,6 +19,11 @@ const BASE_URL = (
 
 if (!API_KEY) {
   console.error("Missing KEYRUO_API_KEY");
+  process.exit(1);
+}
+
+if (!MCP_ACCESS_TOKEN) {
+  console.error("Missing MCP_ACCESS_TOKEN");
   process.exit(1);
 }
 
@@ -28,9 +35,6 @@ async function keyruoRequest(path, options = {}) {
     headers: {
       Authorization: `Bearer ${API_KEY}`,
       "Content-Type": "application/json",
-      // KEY RUO only accepts OpenAI models from the official interactive client.
-      originator: "codex_cli_rs",
-      "User-Agent": "codex_cli_rs/0.180.0-alpha.5.1 (Ubuntu 24.4.0; x86_64)",
       ...options.headers
     },
     signal: AbortSignal.timeout(60000)
@@ -97,6 +101,10 @@ function parseEventStream(text) {
   }
 
   if (completed) {
+    if (deltas.length > 0 && !extractResponseText(completed)) {
+      return { ...completed, output_text: deltas.join("") };
+    }
+
     return completed;
   }
 
@@ -135,6 +143,23 @@ function extractResponseText(data) {
   return "";
 }
 
+function isAuthorized(req) {
+  const header = req.headers.authorization || "";
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+
+  if (!match) {
+    return false;
+  }
+
+  const provided = Buffer.from(match[1]);
+  const expected = Buffer.from(MCP_ACCESS_TOKEN);
+
+  return (
+    provided.length === expected.length &&
+    crypto.timingSafeEqual(provided, expected)
+  );
+}
+
 // Проверка работоспособности сервера
 app.get("/", (req, res) => {
   res.json({
@@ -154,6 +179,12 @@ app.get("/health", (req, res) => {
 
 // MCP endpoint
 app.all("/mcp", async (req, res) => {
+  if (!isAuthorized(req)) {
+    res.set("WWW-Authenticate", "Bearer");
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
   const server = new McpServer({
     name: "keyruo-mcp",
     version: "1.0.0"
