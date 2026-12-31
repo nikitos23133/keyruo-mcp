@@ -15,8 +15,13 @@ const BASE_URL = (
 ).replace(/\/+$/, "");
 const MCP_TOKEN = process.env.MCP_ACCESS_TOKEN;
 
+console.log("Environment check:", {
+  KEYRUO_API_KEY: Boolean(API_KEY),
+  MCP_ACCESS_TOKEN: Boolean(MCP_TOKEN)
+});
+
 if (!API_KEY || !MCP_TOKEN) {
-  console.error("Missing KEYRUO_API_KEY or MCP_ACCESS_TOKEN");
+  console.error("Missing required environment variables");
   process.exit(1);
 }
 
